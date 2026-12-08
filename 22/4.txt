@@ -1,0 +1,270 @@
+Q4 - CRC (TCP) + Ethernet CRC-32
+================================
+QUESTION: Write a program for error detection of 7/8 bit ASCII codes using
+CRC, demonstrate captured packet traces using Wireshark in peer-to-peer
+mode and extend it to CRC over the Ethernet standard.
+
+FILES: client.cpp, server.cpp, 4.txt
+The original documented TCP workflow is retained: enter binary data,
+enter generator, choose an error position, send, NACK, retry, ACK.
+The old source files were not recovered verbatim, so the normal path is
+reconstructed from the earlier 4.txt. One new menu option runs Ethernet
+CRC-32. No UDP, additional source files or third-party libraries needed.
+
+1. WINDOWS EXECUTION
+--------------------
+Open the folder in VS Code and open two PowerShell terminals.
+Compile:
+    g++ server.cpp -o server.exe -lws2_32
+    g++ client.cpp -o client.exe -lws2_32
+Terminal 1 (first):
+    .\server.exe
+    Server waiting on TCP port 8080...
+Terminal 2:
+    .\client.exe
+    1. Normal CRC
+    2. Ethernet CRC-32
+    Select mode:
+Server remains running for all demonstrations; run client again for each.
+Ctrl+C stops the server.
+
+Linux/WSL:
+    g++ server.cpp -o server
+    g++ client.cpp -o client
+    ./server
+    ./client
+
+2. NORMAL CRC: EXACT INPUT AND OUTPUT
+-------------------------------------
+ASCII is 7-bit; it can also be stored in an 8-bit byte with leading 0.
+Y = decimal 89 = 1011001 (7-bit) = 01011001 (8-bit).
+A = decimal 65 = 1000001 (7-bit) = 01000001 (8-bit).
+B = decimal 66 = 1000010 (7-bit) = 01000010 (8-bit).
+Enter binary bits, NOT the letter itself.
+
+Test 1: 7-bit ASCII with no error
+Client inputs, one per line:
+    1
+    1011001
+    1101
+    0
+Client prints:
+    CRC: 110
+    Codeword: 1011001110
+    Server response: ACK
+Server prints:
+    Received codeword: 1011001110
+    Remainder: 000
+    No error detected - ACK
+
+Test 2: 7-bit ASCII with error
+Client inputs:
+    1
+    1011001
+    1101
+    3
+Client prints CRC 110 and the same original codeword, then:
+    Server response: NACK
+    Retransmitting correct codeword...
+    Server response: ACK
+Server prints:
+    Received codeword: 1001001110
+    Remainder: 001
+    Error detected - NACK
+    Received codeword: 1011001110
+    Remainder: 000
+    No error detected - ACK
+Position 3 means flip the third data bit (counted from left, starting at 1).
+Error 0 means do not corrupt. Error positions must be within input bits.
+The CRC remains unchanged when we deliberately corrupt the data.
+
+Test 3: 8-bit ASCII with error
+Client inputs:
+    1
+    01000001
+    1101
+    3
+Client: CRC 001; codeword 01000001001; NACK then ACK.
+Server: corrupted codeword 01100001001; remainder 010; NACK;
+        corrected codeword 01000001001; remainder 000; ACK.
+Repeat with error position 0 for a clean frame.
+
+3. NORMAL CRC ALGORITHM (WHAT TO EXPLAIN)
+-----------------------------------------
+Sender: Generator 1101 means x^3 + x^2 + 1. Its degree is 3, so append
+three zeros to the data. Divide using modulo-2 XOR (no carry or borrow).
+For 1011001, the padded dividend is 1011001000. Remainder = 110.
+Append remainder to original data: 1011001110. This is the codeword.
+The receiver divides the entire received codeword by 1101. A zero
+remainder means no error detected; nonzero means error detected.
+The program simulates a bit flip after calculating CRC, then sends the
+corrupted codeword. On NACK, the sender retransmits the original codeword.
+CRC detects errors, not corrects them. Retransmission provides recovery.
+
+4. ETHERNET EXTENSION (ONLY NEW MODE)
+------------------------------------
+Run client again. Choose mode 2. No generator input is needed because
+Ethernet uses a fixed CRC-32 polynomial (IEEE 802.3).
+Polynomial: 0x04C11DB7 (normal), 0xEDB88320 (reflected implementation).
+Initialization: 0xFFFFFFFF. Reflect input/output, final XOR: 0xFFFFFFFF.
+Check value: CRC-32 of the nine ASCII bytes "123456789" is 0xCBF43926.
+The FCS is 32 bits (4 bytes), compared with 3 bits for generator 1101.
+
+The code constructs an untagged Ethernet II sample frame:
+    Destination MAC: 02:00:00:00:00:02 (6 bytes)
+    Source MAC:      02:00:00:00:00:01 (6 bytes)
+    EtherType:       0x88B5 (2 bytes; experimental example)
+    Data:            one ASCII byte (7-bit input converted to 8-bit byte)
+    Padding:         45 zero bytes
+    FCS:             4 bytes, least significant byte first
+Total = 64 bytes (minimum untagged Ethernet frame size including FCS).
+CRC is computed over the first 60 bytes, from destination MAC through
+padding. Preamble, SFD and FCS itself are not included in this computation.
+
+Test 4: Ethernet CRC-32, no error
+Client inputs:
+    2
+    1000001
+    0
+Client prints:
+    Ethernet FCS: 0x9CD86ADD
+    Frame size including FCS: 64 bytes
+    Server response: ACK
+Server prints:
+    Received FCS: 0x9CD86ADD
+    Calculated FCS: 0x9CD86ADD
+    No error detected - ACK
+
+Test 5: Ethernet CRC-32, with error
+Client inputs:
+    2
+    1000001
+    3
+Server prints:
+    Received FCS: 0x9CD86ADD
+    Calculated FCS: 0xD85CAE9
+    Error detected - NACK
+    Received FCS: 0x9CD86ADD
+    Calculated FCS: 0x9CD86ADD
+    No error detected - ACK
+Client prints NACK, Retransmitting correct codeword..., ACK.
+Use 01000001 instead if demonstrating 8-bit input (same ASCII byte A).
+Position 3 of 8-bit input is a different physical bit than position 3
+of 7-bit input, so the corrupted FCS is different (0x65122CF4).
+
+5. WIRESHARK ON ONE COMPUTER (WINDOWS)
+--------------------------------------
+1. Install Wireshark with Npcap and open it.
+2. Start server.exe in terminal 1.
+3. In Wireshark choose Adapter for loopback traffic capture (Npcap).
+4. Double-click that adapter to start capture BEFORE running the client.
+5. In the green display-filter bar enter:
+       tcp.port == 8080
+   Press Enter. This shows TCP traffic for our program.
+6. Run a normal CRC error test in terminal 2.
+7. TCP three-way handshake (SYN, SYN-ACK, ACK) establishes the connection.
+8. Data-bearing TCP segments carry our codeword and application replies.
+   To hide pure TCP control/ACK packets, use:
+       tcp.port == 8080 and tcp.len > 0
+9. Right-click any relevant packet -> Follow -> TCP Stream.
+   The normal error-test stream contains these application lines:
+       1101|1001001110
+       NACK
+       1101|1011001110
+       ACK
+   Direction colors identify client and server. The pipe separates
+   generator from codeword; newline separates TCP application messages.
+10. Repeat for 8-bit and Ethernet mode. Select the new connection/stream.
+    Ethernet application lines begin E| followed by 512 binary digits
+    representing the 64-byte modeled frame, then NACK/ACK responses.
+11. Close the stream dialog, stop capture (red square) and save with
+    File -> Save As -> Q4_CRC.pcapng. Take screenshots of relevant traces.
+TCP may split/coalesce application messages across segments; do not assume
+one codeword = exactly one TCP packet. Follow TCP Stream reconstructs them.
+The TCP ACK flag is different from the application's text ACK/NACK.
+
+6. ACTUAL PEER-TO-PEER NETWORK (TWO COMPUTERS)
+---------------------------------------------
+One-PC loopback demonstrates two communicating processes; for physical
+peer-to-peer traffic use two PCs connected to the same accessible LAN.
+On receiver PC, run ipconfig; note its active adapter IPv4 address.
+Run server.exe there. On sender PC run:
+    .\client.exe 192.168.1.5
+Replace 192.168.1.5 with the actual receiver IPv4 address. Same menu.
+If using a direct Ethernet cable with no DHCP, assign two unique addresses
+in one subnet (e.g. 192.168.10.10 and 192.168.10.11, mask 255.255.255.0)
+with permission; gateway/DNS not needed for an isolated link.
+Allow inbound TCP 8080 on the receiver's private/trusted network if
+necessary and permitted; do not disable the firewall.
+Wireshark: choose actual Ethernet adapter (or Wi-Fi for wireless LAN),
+not loopback. Same filters. On a wired network expand Ethernet II,
+IPv4, TCP and the application data. Observe source/destination MAC,
+source/destination IP and source/destination TCP port.
+
+IMPORTANT: This is a simulation of Ethernet CRC in the TCP application.
+The actual Ethernet hardware FCS is independent of our simulated FCS.
+The modeled frame is transmitted as readable binary digits inside TCP,
+not injected as a raw Layer-2 frame. Typical NICs add/check the real FCS
+and strip it before capture; loopback does not have a physical Ethernet
+frame. An actual corrupt physical FCS capture needs suitable hardware
+and drivers. Do not claim that Wireshark detects the simulated error by
+itself: show the application NACK and the receiver's CRC mismatch.
+Physical Ethernet discards corrupted frames; NACK/retransmission here is
+our application demonstration, not a native Ethernet feature.
+
+7. CODE FUNCTIONS AND VIVA
+--------------------------
+divideCRC(): performs binary XOR division and returns the remainder.
+crc32(): new Ethernet polynomial computation on bytes.
+sendLine()/readLine(): send and receive complete newline-delimited messages
+across a TCP byte stream, even when segments are split.
+client main(): select mode; generate codeword/FCS; optionally flip data
+bit; connect to server; send; receive response; retry once if NACK.
+server main(): bind/listen/accept; parse generator or E mode; validate
+remainder or compare Ethernet FCS; send ACK/NACK; wait for more clients.
+
+VIVA:
+Q. What is CRC? Cyclic Redundancy Check, an error detection method.
+Q. Why XOR? Polynomial division over GF(2), without carries or borrows.
+Q. What is the CRC length for generator 1101? 3 bits.
+Q. What does zero remainder mean? No error detected (not a proof of
+   absence of every possible error).
+Q. Can CRC correct errors? No. Our retransmission recovers the data.
+Q. Ethernet CRC size? 32 bits / 4 bytes, called FCS.
+Q. Does Ethernet CRC cover the MAC header? Yes, through payload/padding.
+Q. Ethernet minimum frame size? 64 bytes including FCS, excluding preamble/SFD.
+Q. Why TCP? Original lab workflow uses connection-oriented communication;
+   application CRC is demonstrated independently of TCP's own checksum.
+Q. Why 7/8-bit ASCII? ASCII uses 7 bits, often stored in an 8-bit byte.
+Q. What is peer-to-peer here? Two endpoints communicate directly without
+   a separate intermediary application; roles are sender and receiver.
+
+FACULTY SCRIPT:
+"I enter the seven- or eight-bit binary representation of an ASCII
+character and a generator. Using modulo-two division I generate the CRC,
+append it, and send the codeword via TCP. The server checks the remainder.
+I intentionally flip a data bit, so the server sends NACK and the client
+retransmits the original frame. Wireshark shows the sent codewords and
+application replies. In Ethernet mode I construct a sample Ethernet frame
+and calculate its 32-bit FCS using the IEEE 802.3 polynomial. A modified
+payload gives a different calculated FCS and is rejected. The modeled
+frame travels in TCP; this is not raw physical Ethernet error injection."
+
+8. TROUBLESHOOTING AND TEST STATUS
+----------------------------------
+- g++ not found: configure MinGW-w64 in PATH.
+- Winsock linker error: add -lws2_32 to Windows compilation command.
+- Bind/listen failed: stop another application using TCP port 8080;
+  Windows: Get-NetTCPConnection -LocalPort 8080
+- Connection failed: start server first, check receiver IP and firewall.
+- Empty Wireshark capture: choose correct adapter and start before client.
+- Old UDP filters do not apply: use tcp.port == 8080.
+- If using WSL, capture its actual network interface (lo for local traffic).
+- Binary input must be 7 bits, or 8 bits with leading zero for ASCII.
+
+Both C++ files compiled with g++ on Linux. Seven clean/error scenarios
+passed over Linux TCP loopback using temporary copies on port 38081
+because the preparation environment's port 8080 was occupied. Delivered
+files retain the original port 8080. Windows execution and live Wireshark
+capture were not performed here. Expected outputs above are based on tests;
+collect actual captures on your machine.

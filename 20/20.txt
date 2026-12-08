@@ -1,0 +1,487 @@
+CN LAB PRACTICAL Q4 — CRC ERROR DETECTION, WIRESHARK AND ETHERNET CRC-32
+======================================================================
+
+EXACT QUESTION
+Write a program for error detection of 7/8 bit ASCII codes using CRC,
+demonstrate captured packet traces using Wireshark in peer-to-peer mode
+and extend it to CRC over the Ethernet standard.
+
+1. AIM AND WHAT TO SHOW THE EXAMINER
+-----------------------------------
+A. Convert ASCII text into 7-bit and 8-bit binary representations.
+B. Generate CRC by modulo-2 division and append it to the data.
+C. Send the frame to another endpoint over UDP and verify it there.
+D. Introduce a single-bit error AFTER calculating CRC and show detection.
+E. Capture the data, NACK, retransmission and ACK using Wireshark.
+F. Extend the program to standard Ethernet CRC-32 over a sample Ethernet
+   frame (MAC header + payload + padding); append and verify its FCS.
+
+Both programs support all three modes; no separate Ethernet source file
+or third-party C++ library is required. UDP was selected because the
+question does not specify a transport, and UDP preserves message boundaries.
+The client is the sending peer and the server is the receiving peer.
+ACK/NACK is a lab application protocol, NOT a native UDP or Ethernet feature.
+
+IMPORTANT SCOPE: The ASCII codewords are represented by readable '0'/'1'
+characters in UDP payloads, not physical individual bits. The Ethernet
+extension constructs a full untagged Ethernet II MAC frame in memory and
+sends its HEX representation as UDP application data. It computes a real
+IEEE CRC-32 FCS over the modeled frame, but it does NOT inject raw frames
+or corrupt the physical network's Ethernet FCS. Wireshark captures the
+real outer UDP traffic. On a typical NIC, the outer Ethernet FCS is added
+and verified by hardware and is often absent from packet captures.
+
+2. FILES AND REQUIREMENTS
+-------------------------
+client.cpp  : Sender, ASCII conversion, CRC, Ethernet FCS, error injection.
+server.cpp  : Receiver, CRC verification, ACK/NACK, decoding.
+README.txt  : Complete steps, outputs, explanation and viva questions.
+
+Required on Windows:
+- g++ supporting C++17 (MinGW-w64), PowerShell or VS Code terminals.
+- Wireshark with Npcap installed (select Npcap during Wireshark installation).
+- For two-PC testing, both endpoints on the same accessible LAN.
+
+Windows is the intended lab platform. Linux/POSIX is also supported by
+conditional compilation. The programs were compiled and all six clean/error
+mode tests passed on Linux loopback; Windows and live Wireshark capture
+were not available in the preparation environment. Capture screenshots and
+actual .pcapng must be created by you using the steps below.
+
+3. COMPILE ON WINDOWS — EXACT COMMANDS
+-------------------------------------
+Extract the ZIP or put both .cpp files in the same folder, e.g. Q4_CRC.
+Open that folder in VS Code. Terminal -> New Terminal (PowerShell).
+
+Check compiler:
+    g++ --version
+
+Compile both programs:
+    g++ -std=c++17 server.cpp -o server.exe -lws2_32
+    g++ -std=c++17 client.cpp -o client.exe -lws2_32
+
+The -lws2_32 option links Windows Winsock networking functions.
+If no compilation error appears, the .exe files are created.
+
+Terminal 1 (receiver, start FIRST):
+    .\server.exe
+Expected:
+    === CRC RECEIVER ===
+    Waiting on UDP port 8080 (Ctrl+C to stop)...
+
+Terminal 2 (sender):
+    .\client.exe
+
+Keep receiver running throughout all tests. Run client.exe again for each
+new example. Stop the receiver with Ctrl+C at the end.
+
+Linux/WSL alternative (use Linux capture tools/interfaces as appropriate):
+    g++ -std=c++17 server.cpp -o server
+    g++ -std=c++17 client.cpp -o client
+    ./server
+    ./client
+Do not mix the Windows and WSL network environments for the simplest demo.
+
+4. PEER-TO-PEER SETUP — TWO OPTIONS
+-----------------------------------
+OPTION A: One laptop / local demonstration (easiest)
+- Open two terminals as described above.
+- Receiver IPv4: press Enter to use 127.0.0.1.
+- Both programs are independent processes on the same machine.
+- Capture on the Npcap loopback adapter in Wireshark (see section 8).
+- This is a local simulation of two communicating peers; it does not prove
+  transmission across a physical Ethernet cable.
+
+OPTION B: Actual two-machine peer-to-peer demonstration (recommended when
+faculty requires physical network traffic)
+- Connect the two computers to the same Ethernet LAN/switch or directly
+  with Ethernet if supported. A shared Wi-Fi LAN can also carry the UDP
+  demo but Ethernet is preferable to observe real Ethernet headers.
+- On receiver, run ipconfig and find IPv4 Address of the active adapter.
+  Example only: 192.168.1.10. Use the actual address, not this example.
+- If using an isolated direct cable without DHCP, optionally set IPv4
+  addresses 192.168.10.10 and 192.168.10.11, subnet mask 255.255.255.0;
+  gateway/DNS not needed for this isolated link. Restore settings later.
+- Run server.exe on receiver and client.exe on sender; enter receiver IP.
+- Optionally ping receiver first. Ping failure alone does not prove that
+  UDP is blocked (ICMP may be filtered).
+- On receiver, allow inbound UDP 8080 on the trusted/private network if
+  required, subject to your lab administrator's permission. Do not disable
+  the firewall. Windows may show a firewall dialog; allow private networks.
+- Capture on the physical Ethernet adapter of either endpoint.
+- No central broker, cloud service or internet is necessary.
+
+5. NORMAL CRC THEORY AND HAND CALCULATION
+------------------------------------------
+ASCII is a 7-bit character encoding (values 0..127). In an 8-bit byte,
+standard ASCII has a leading zero. The lab program accepts ordinary ASCII
+text only, not arbitrary Unicode or extended character encodings.
+
+Char   Decimal   7-bit      8-bit
+ A       65      1000001    01000001
+ B       66      1000010    01000010
+ C       67      1000011    01000011
+
+Default generator G = 1101 = x^3 + x^2 + 1.
+Degree r = generator length - 1 = 3; CRC is 3 bits.
+Custom generators with 2..33 binary digits, leading/trailing 1 are allowed.
+
+Sender algorithm:
+1. Convert text into binary with exactly 7 or 8 bits per character.
+2. Append r zero bits to the end of data D.
+3. Divide the resulting sequence by generator G using XOR, not subtraction.
+4. At each leading 1, XOR the aligned divisor; skip leading 0 positions.
+5. Take the final r bits as CRC remainder R.
+6. Form codeword D || R (|| means concatenation).
+7. If testing an error, flip one selected data bit, keeping original R.
+8. Transmit the codeword, generator, and ASCII mode in a UDP datagram.
+
+Receiver algorithm:
+1. Extract generator, ASCII width and received codeword.
+2. Divide the entire codeword (including CRC) by the same generator.
+3. If remainder consists entirely of zeros: no error detected; send ACK.
+4. Otherwise: error detected; send NACK. Do not deliver corrupted data.
+5. On a NACK from the intentional error test, client resends original frame.
+6. Receiver verifies again and ACKs if the frame passes.
+
+Example for A in 7-bit mode:
+    D                = 1000001
+    G                = 1101
+    D + 3 zeros      = 1000001000
+    R                = 001
+    Correct codeword = 1000001001
+    Receiver R       = 000
+
+Flip bit 3 (counting from 1 at the left):
+    Correct codeword = 1000001001
+    Corrupted        = 1010001001
+    Receiver R       = 001 (nonzero -> NACK)
+
+XOR rules: 0 XOR 0 = 0; 1 XOR 0 = 1; 0 XOR 1 = 1; 1 XOR 1 = 0.
+CRC detects errors, not corrects them. A zero remainder means no error was
+detected, not mathematical proof that every possible error is absent.
+
+6. EXECUTION AND EXPECTED OUTPUTS — ALL THREE MODES
+--------------------------------------------------
+Start server.exe once. In the client terminal run client.exe for each test.
+For local testing press Enter when asked for receiver IPv4.
+
+TEST 1 — 7-bit, correct frame
+    Mode: 1
+    Receiver IPv4: [Enter]
+    Enter ASCII message: A
+    Generator: [Enter] (uses 1101)
+    Bit to corrupt: 0
+
+Sender output (selected lines):
+    ASCII bits: 1000001
+    CRC: 001
+    Sent UDP payload: 7|1101|1000001001
+    Receiver response: ACK
+Receiver:
+    Mode: 7-bit ASCII
+    Generator: 1101
+    Received codeword: 1000001001
+    Remainder: 000
+    Decoded message: A
+    No error detected -> ACK
+
+TEST 2 — 7-bit, error + retransmission
+Same as TEST 1 but bit to corrupt = 3.
+Sender:
+    Sent UDP payload: 7|1101|1010001001
+    Receiver response: NACK
+    Retransmitting original correct frame...
+    Sent UDP payload: 7|1101|1000001001
+    Receiver response: ACK
+Receiver: remainder 001 -> NACK; then remainder 000 -> ACK.
+
+TEST 3 — 8-bit, correct frame
+    Mode: 2
+    Receiver IPv4: [Enter]
+    Enter ASCII message: A
+    Generator: [Enter]
+    Bit to corrupt: 0
+Expected sender ASCII bits 01000001, CRC 001.
+Payload: 8|1101|01000001001. Receiver remainder 000 -> ACK.
+
+TEST 4 — 8-bit, error + retransmission
+Same as TEST 3 but bit to corrupt = 3.
+Corrupted payload: 8|1101|01100001001
+Receiver remainder 010 -> NACK. Original resent, remainder 000 -> ACK.
+
+TEST 5 — Ethernet CRC-32, correct frame
+    Mode: 3
+    Receiver IPv4: [Enter]
+    Enter ASCII message: A
+    Bit to corrupt: 0
+There is no generator prompt because Ethernet uses a fixed CRC standard.
+Expected sender:
+    CRC-32 self-test (123456789): 0xCBF43926
+    Ethernet FCS: 0x9CD86ADD
+    Frame bytes (including FCS): 64
+    Sent UDP payload: E|[128 hex digits representing the frame]
+    Receiver response: ACK
+Expected receiver:
+    Mode: Ethernet CRC-32
+    Frame bytes: 64
+    Received FCS:   0x9CD86ADD
+    Calculated FCS: 0x9CD86ADD
+    Decoded message: A
+    No error detected -> ACK
+
+TEST 6 — Ethernet CRC-32, error + retransmission
+Same as TEST 5 but bit to corrupt = 3.
+Receiver first calculates 0x65122CF4 but receives original 0x9CD86ADD.
+Mismatch -> NACK. After retransmission both equal 0x9CD86ADD -> ACK.
+
+These sample values were checked by running both programs on Linux.
+Try other messages, e.g. HELLO, for additional demonstrations. Values will
+change with the input. For the shortest lab demo run tests 2, 4 and 6.
+Each of those produces NACK followed by ACK and four UDP datagrams.
+
+7. ETHERNET STANDARD EXTENSION — IN DETAIL
+-------------------------------------------
+Ethernet IEEE 802.3 uses a 32-bit Frame Check Sequence (FCS).
+CRC algorithm: CRC-32/ISO-HDLC (CRC-32/IEEE)
+    Width:              32 bits
+    Polynomial:         0x04C11DB7 (leading x^32 implicit)
+    Reflected poly:     0xEDB88320 (right-shift implementation)
+    Initial register:   0xFFFFFFFF
+    Reflect input:      true
+    Reflect output:     true (already inherent in reflected algorithm)
+    Final XOR:          0xFFFFFFFF
+    Check value:        CRC32("123456789") = 0xCBF43926
+    Full binary G:      100000100110000010001110110110111
+
+Polynomial:
+    x^32 + x^26 + x^23 + x^22 + x^16 + x^12 + x^11 + x^10 +
+    x^8 + x^7 + x^5 + x^4 + x^2 + x + 1
+
+Sender builds this sample Ethernet II MAC frame (untagged):
+    +---------+---------+-----------+----------------+--------+
+    | Dest MAC| Src MAC | EtherType | Payload + pad  | FCS    |
+    | 6 bytes | 6 bytes | 2 bytes   | 46..1500 bytes | 4 bytes|
+    +---------+---------+-----------+----------------+--------+
+    |<------------ CRC-32 calculation ------------->|
+
+Sample destination MAC = 02:00:00:00:00:02
+Sample source MAC      = 02:00:00:00:00:01
+Sample EtherType       = 0x88B5 (local experimental EtherType)
+These are illustrative locally administered addresses inside the model,
+not the actual network adapter addresses in the outer packets.
+
+Steps:
+1. Add 14-byte MAC header (destination + source + EtherType).
+2. Add ASCII bytes as payload (up to 1500 bytes).
+3. Pad with zeros to make the pre-FCS frame at least 60 bytes.
+4. Initialize CRC register to 0xFFFFFFFF.
+5. XOR each byte with CRC register; for each of its 8 bits, shift right;
+   if low bit before shift was 1, also XOR with 0xEDB88320.
+6. Apply final XOR 0xFFFFFFFF; append resulting 4 bytes least-significant
+   byte first. For A, FCS 0x9CD86ADD is appended as DD 6A D8 9C.
+7. If an error is requested, flip a payload bit after generating FCS.
+8. Convert all frame bytes to hex characters, prefix E|, send over UDP.
+9. Receiver decodes hex, extracts last 4 bytes as received FCS, computes
+   CRC-32 over remaining bytes and compares the two values.
+10. Equal -> no error detected. Different -> error detected.
+
+Minimum untagged frame length = 64 bytes including FCS; max = 1518 bytes.
+CRC covers destination MAC, source MAC, EtherType, payload and padding.
+Preamble (7 bytes), Start Frame Delimiter (1 byte), FCS itself and
+interframe gap are not included in sender's CRC computation.
+
+Why not just enter a 33-bit generator into normal mode?
+That would yield a basic polynomial remainder with zero initialization.
+Ethernet also specifies the initial register, reflection and final XOR.
+Mode 3 implements these conventions, and covers the complete MAC header
+and payload rather than just ASCII text.
+
+The CRC32 self-test is calculated over nine ASCII bytes without a frame
+header or padding; the actual modeled frame FCS is separately calculated.
+Ethernet itself normally discards corrupted frames without application
+ACK/NACK. Our app adds ACK/NACK purely to demonstrate error handling.
+
+8. WIRESHARK — STEP BY STEP (IMPORTANT FOR EXAM)
+------------------------------------------------
+A. Download/install Wireshark from https://www.wireshark.org/download.html
+   and include Npcap on Windows. Open Wireshark.
+B. Select the appropriate interface BEFORE running client:
+   - Single PC using 127.0.0.1: Adapter for loopback traffic capture /
+     Npcap Loopback Adapter (display name varies).
+   - Two PCs over LAN: active Ethernet adapter, or Wi-Fi if using Wi-Fi.
+C. Optional capture filter: udp port 8080 (set before starting capture).
+D. Double-click the adapter or use the blue shark-fin Start button.
+E. Start server.exe if not already running; run one or more client tests.
+   For best screenshots, use mode 1, message A, default generator, bit 3.
+F. In Wireshark display filter bar at the top type:
+       udp.port == 8080
+   Press Enter. This shows both requests and replies on lab UDP port.
+   Capture filter syntax differs from display filter syntax!
+G. Select a packet and inspect the middle Packet Details pane:
+   - Frame: captured length and time.
+   - Link layer: Ethernet II on an Ethernet capture; loopback may have
+     a different encapsulation (no physical Ethernet MAC header).
+   - Internet Protocol Version 4: sender and receiver addresses.
+   - User Datagram Protocol: sender/receiver ports, UDP length/checksum.
+   - Data: our custom payload (7|..., 8|..., E|..., ACK or NACK).
+H. Look in bottom Packet Bytes pane. Right side displays printable ASCII.
+   The normal CRC is represented by binary DIGIT CHARACTERS there; the
+   Ethernet frame is represented by hex DIGIT CHARACTERS in the UDP data.
+I. Right-click a UDP packet -> Follow -> UDP Stream. This groups the
+   request and response for that exchange. Because each client run uses
+   a new ephemeral port, different runs may have different streams.
+   The Follow window can also be opened from Analyze -> Follow -> UDP Stream.
+J. Close the Follow window and restore udp.port == 8080 if desired.
+K. Click red Stop button. File -> Save As -> Q4_CRC_capture.pcapng.
+   For only a particular filtered test, use File -> Export Specified Packets
+   and select Displayed packets if required. A display filter by itself
+   does not delete other packets in a saved capture.
+
+Expected 4 packets for TEST 2 (addresses/ports/time will vary):
+    No.  Direction                UDP application data
+    1    Sender -> Receiver:8080   7|1101|1010001001   (corrupt)
+    2    Receiver:8080 -> Sender   NACK
+    3    Sender -> Receiver:8080   7|1101|1000001001   (correct)
+    4    Receiver:8080 -> Sender   ACK
+Expected 2 packets for a clean-only test: correct data, ACK.
+Wireshark packet numbers need not start at 1.
+
+Useful display filters:
+    udp.port == 8080
+    udp.dstport == 8080
+    udp.srcport == 8080
+    ip.addr == 127.0.0.1 && udp.port == 8080
+    udp.port == 8080 && udp contains "NACK"
+    udp.port == 8080 && udp contains "ACK"
+Note: contains "ACK" also matches NACK; distinguish by inspecting data.
+For the simulated Ethernet packet, look for E| at start of UDP data, then
+read the full inner frame in Follow UDP Stream or Packet Bytes. Its last
+8 hex digits represent 4 FCS bytes. For the A example they are DD6AD89C.
+
+IMPORTANT: UDP checksum and Ethernet FCS are not our ASCII CRC. We inject
+an error before handing the application data to the OS, so the outer
+UDP and real Ethernet checksums are normally valid for the modified data.
+Wireshark will not automatically color our simulated bad CRC as a real
+network error. Show NACK and receiver's nonzero remainder / unequal FCS.
+Typical NICs strip the physical FCS; loopback does not use physical Ethernet.
+A physical bad-FCS capture requires special capture-capable hardware/drivers
+and is outside the supplied socket simulation. Do not claim it was done.
+
+SCREENSHOTS TO TAKE FOR JOURNAL / EXAM
+1. Client output for 7-bit mode showing ASCII bits, CRC, NACK and ACK.
+2. Server output showing nonzero remainder then zero remainder.
+3. Wireshark four UDP packets and packet bytes/Follow UDP Stream.
+4. Client/server 8-bit test (leading zero, error and ACK).
+5. Ethernet mode sender FCS and receiver mismatched then matching FCS.
+6. Wireshark Ethernet mode UDP trace, E| payload and NACK/ACK.
+   If two wired PCs are used, expand the outer Ethernet II header too.
+
+9. CODE WALKTHROUGH — WHAT EACH FUNCTION DOES
+--------------------------------------------
+client.cpp:
+- remainder(): XOR long division; returns final generator-degree bits.
+- asciiBits(): converts each ASCII character into fixed-width binary.
+- crc32(): Ethernet-standard reflected CRC-32 on byte sequences.
+- hexBytes()/hex32(): readable hex for frames and numeric CRC values.
+- ethernetFrame(): builds the sample header, pads data and appends FCS.
+- exchange(): sends UDP payload and reads ACK/NACK (5 second receive limit).
+- main(): accepts mode, destination, text, generator and error position;
+  constructs the frame, injects the optional error and retries once on NACK.
+
+server.cpp:
+- remainder()/crc32(): identical independent receiver-side calculations.
+- digit()/unhex(): converts textual hex into frame bytes.
+- checkAscii(): parses mode and generator, validates frame, checks remainder,
+  reconstructs ASCII text after a successful check.
+- checkEthernet(): extracts the last four bytes, recomputes FCS, compares.
+- main(): binds UDP socket to all local IPv4 interfaces on port 8080,
+  receives each message, returns ACK or NACK to the sending address/port.
+
+Networking calls:
+- WSAStartup(): initializes Winsock on Windows.
+- socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP): IPv4 UDP socket.
+- htons(): converts port 8080 to network byte order.
+- inet_pton(): converts IPv4 text to binary form.
+- bind(): attaches the server socket to a local port.
+- connect() on UDP: sets the default remote endpoint, not a TCP handshake.
+- send()/recv(): client transmits and receives a datagram.
+- recvfrom()/sendto(): server receives and replies to the actual peer.
+
+10. TROUBLESHOOTING
+-------------------
+'g++ not recognized': install/configure MinGW-w64 and add bin to PATH.
+'undefined reference to WSAStartup/send/socket': add -lws2_32 at the end.
+'Bind failed': another process may be using UDP 8080; stop old server.
+  Inspect in PowerShell: Get-NetUDPEndpoint -LocalPort 8080
+'Communication failed or timed out': verify server running first,
+  correct IPv4 address, same accessible LAN, private firewall permission.
+No packets in Wireshark: select correct adapter; start capture BEFORE client;
+  for 127.0.0.1 choose loopback, not Wi-Fi/Ethernet. Check Npcap installation.
+Only some packets: remove overly restrictive display filters, rerun client.
+No Ethernet II entry: loopback has no physical Ethernet header; use wired LAN.
+No FCS shown: expected for typical NIC captures. Inner FCS is in UDP data.
+Wrong CRC expectation: check ASCII width, generator, message and bit index.
+Unicode input rejected: use ASCII letters, digits and ordinary punctuation.
+Client exits after an ACK: normal; run it again for another mode.
+CRC detects errors but a UDP packet may be lost: this small lab program
+  times out after five seconds. It only retransmits for the deliberate NACK
+  test and does not implement general reliable transport.
+
+11. VIVA QUESTIONS AND SHORT ANSWERS
+------------------------------------
+Q. What is CRC? A. Cyclic Redundancy Check, a polynomial-based error detector.
+Q. Which layer uses Ethernet CRC? A. Data link layer, MAC sublayer.
+Q. How does CRC differ from parity? A. CRC uses a polynomial remainder and
+   can detect many multi-bit and burst errors; simple parity is more limited.
+Q. Why append zeros? A. Make space for the generator-degree CRC remainder.
+Q. Why XOR? A. Polynomial division is over GF(2), with no carry or borrow.
+Q. How many CRC bits for 1101? A. Three (degree 3).
+Q. When is a codeword accepted? A. When its division remainder is all zeros.
+Q. Does CRC correct errors? A. No, it detects; retransmission can recover.
+Q. Why 7/8 bit ASCII? A. Standard ASCII uses 7 bits, often stored in 8-bit bytes.
+Q. What is FCS? A. Frame Check Sequence, a 4-byte Ethernet CRC field.
+Q. Ethernet generator? A. 0x04C11DB7; reflected form is 0xEDB88320.
+Q. Ethernet initialization/final XOR? A. Both 0xFFFFFFFF, with reflection.
+Q. CRC-32 test value for 123456789? A. 0xCBF43926.
+Q. What is Ethernet minimum frame size? A. 64 bytes including FCS (untagged).
+Q. Does Ethernet CRC cover source/destination MAC? A. Yes, also type/length,
+   payload and padding; not preamble/SFD or FCS itself in sender computation.
+Q. Why use UDP? A. Simple message-oriented transport for easy packet tracing.
+Q. Is NACK a feature of UDP/Ethernet? A. No, our application generates it.
+Q. What is peer-to-peer here? A. Two communicating endpoints with no central
+   intermediary application. They have sender/receiver roles in this demo.
+Q. Why Wireshark not showing CRC error? A. We corrupt inner application data
+   before UDP transmission; physical checksums are independently calculated.
+Q. Is CRC guaranteed to detect every error? A. No. Some error patterns can
+   have zero remainder; all single-bit errors are detected by our generators.
+   Ethernet CRC-32 detects all burst errors of length up to 32 bits.
+
+12. WHAT TO SAY TO FACULTY (SHORT SCRIPT)
+----------------------------------------
+"First I convert the input ASCII message into seven- or eight-bit binary.
+I append zero bits and perform modulo-two division using the generator
+polynomial 1101. I append the remainder as the CRC and send the codeword
+via UDP. At the receiver, zero remainder means no error was detected.
+I deliberately flip one bit after CRC generation to demonstrate detection.
+The receiver sends NACK, and the correct codeword is retransmitted and ACKed.
+Here in Wireshark we can see the actual four application datagrams.
+For the Ethernet extension I build a sample MAC frame including header,
+payload and padding, apply the IEEE CRC-32 algorithm and append a four-byte
+FCS. The receiving peer recomputes and compares it. This is a software
+simulation of the Ethernet frame carried inside UDP, not a raw NIC FCS
+injection; the real outer Ethernet frame is handled by the network stack."
+
+RESULT
+The programs demonstrate CRC generation and detection for 7-bit and 8-bit
+ASCII, simulated errors and retransmission, and IEEE Ethernet CRC-32/FCS
+calculation and verification over an illustrative Ethernet MAC frame.
+Complete the live Wireshark capture yourself to demonstrate packet traces.
+
+REFERENCES
+Wireshark User Guide: https://www.wireshark.org/docs/wsug_html/
+Loopback capture: https://wiki.wireshark.org/CaptureSetup/Loopback
+Ethernet and FCS capture: https://wiki.wireshark.org/Ethernet/
+Wireshark FAQ: https://www.wireshark.org/faq.html
+Capture filters: https://wiki.wireshark.org/CaptureFilters
+CRC catalogue: https://reveng.sourceforge.io/crc-catalogue/17plus.htm#crc.cat.crc-32-iso-hdlc
